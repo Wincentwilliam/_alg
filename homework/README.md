@@ -3049,3 +3049,6 @@ version were wrong or sloppy and were fixed after reading the output:
   measurement; it is only meant to show the order of magnitude.
 - Timings come from one machine and differ on others. Pure Python was used on
   purpose, so nothing has to be installed; NumPy would be much faster.
+
+---
+
