@@ -4275,4 +4275,3 @@ stored program printing 42.
 
    ---
 
-   

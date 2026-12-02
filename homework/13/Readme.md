@@ -1,4 +1,4 @@
-# Homework 12: Theory of Computation (Week 12)
+# Homework 13: Theory of Computation (Week 12)
 
 > This README is the write-up and process document for the assignment. It was produced with the help of Claude AI, and every claim that can be tested is backed by a small program (`computation_demos.py`) whose output is included at the end.
 
