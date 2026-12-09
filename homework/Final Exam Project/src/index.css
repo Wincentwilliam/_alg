@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-ink: #070d14;
+  --color-panel: rgba(10, 17, 24, 0.82);
+  --color-line: rgba(120, 200, 225, 0.16);
+  --color-accent: #4fd8ee;
+}
+
+html, body, #root { height: 100%; margin: 0; background: var(--color-ink); }
+body { font-family: var(--font-sans); color: #d4e4ec; -webkit-font-smoothing: antialiased; }
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.maplibregl-ctrl-bottom-left { bottom: 64px; }
+.maplibregl-ctrl-attrib { background: rgba(7,13,20,.7) !important; color: #7f98a6 !important; }
+.maplibregl-ctrl-attrib a { color: #9bb6c4 !important; }
