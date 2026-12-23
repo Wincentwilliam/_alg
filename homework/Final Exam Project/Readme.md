@@ -9,7 +9,7 @@ A courier company has one hub, a handful of couriers and a pile of packages. Who
 | Built with | React, Vite, Tailwind CSS, MapLibre GL JS |
 | Languages | English, Traditional Chinese, Simplified Chinese |
 
-![Overview of the simulation in Kinmen](docs/images/overview.png)
+![Overview of the simulation in Kinmen](Photo/overview.png)
 
 *Figure 1. Five couriers deliver 14 packages in Kinmen by motorbike, car and truck. The white circle is the hub.*
 
@@ -53,7 +53,7 @@ Footpaths, steps, private roads, driveways and parking aisles are left out becau
 
 One more step is needed. With one-way streets, a courier could enter a road and never get out. The program therefore keeps only a strongly connected component: a set of nodes in which every node can reach every other node.
 
-![Road graph drawn over the map](docs/images/road-graph.png)
+![Road graph drawn over the map](Photo/road-graph.png)
 
 *Figure 2. The road graph of Kinmen, shown in amber. These are the roads the algorithms can use.*
 
@@ -203,7 +203,7 @@ The straight-line distance uses the haversine formula, with R = 6,371,000 m:
 
 ### 3.6 Reading the results
 
-![Algorithms panel](docs/images/algorithms-panel.png)
+![Algorithms panel](Photo/algorithms-panel.png)
 
 *Figure 3. The Algorithms tab for one dispatch in Kinmen.*
 
@@ -284,7 +284,7 @@ If the computer is set to reduce motion, the opening is skipped and the vehicle 
 
 ### 5.3 Fleet tab
 
-![Fleet tab](docs/images/fleet-tab.png)
+![Fleet tab](Photo/fleet-tab.png)
 
 *Figure 4. Live figures for the fleet and for each courier.*
 
@@ -299,7 +299,7 @@ The top shows the total distance, deliveries, active couriers, simulation clock,
 
 A courier at 0 km/h is usually handing over a package.
 
-![Completed run](docs/images/completed-run.png)
+![Completed run](Photo/completed-run.png)
 
 *Figure 5. A finished run: 14 of 14 packages delivered and all couriers back at the hub.*
 
@@ -322,7 +322,7 @@ The bar at the bottom contains play and pause, the speeds 1x, 2x and 5x, three b
 
 ### 5.6 History and resume
 
-![History](docs/images/history.png)
+![History](Photo/history.png)
 
 *Figure 6. Saved simulations. Unfinished ones can be continued.*
 
@@ -330,7 +330,7 @@ A running simulation is saved every two seconds, and also when it is paused or t
 
 ### 5.7 Languages
 
-![Traditional Chinese interface with the road graph](docs/images/language-and-graph.png)
+![Traditional Chinese interface with the road graph](Photo/language-and-graph.png)
 
 *Figure 7. Taipei in Traditional Chinese with the road graph switched on.*
 
@@ -338,7 +338,7 @@ A running simulation is saved every two seconds, and also when it is paused or t
 
 An incident makes part of a road slow or closes it. Incidents appear automatically or through the buttons in the playback bar. At most four are active at once. If a fifth is added, the oldest is cleared.
 
-![Incidents and reroute notifications](docs/images/reroute-notifications.png)
+![Incidents and reroute notifications](Photo/reroute-notifications.png)
 
 *Figure 8. Three active incidents. Affected couriers have already received a new route.*
 
@@ -378,7 +378,7 @@ Suppose a detour costs 30 seconds. With a jam, 30 is less than 48, so A* chooses
 
 The order of the remaining stops stays the same; only the roads between them change. If a closed road is the only way through, A* runs again with a weight of 100 instead of a full closure, so the courier can always finish.
 
-![Fleet tab with incidents](docs/images/fleet-tab-incidents.png)
+![Fleet tab with incidents](Photo/fleet-tab-incidents.png)
 
 *Figure 9. The same run as Figure 4 after three incidents: three reroutes and 0.98 km of extra planned distance.*
 
@@ -394,7 +394,7 @@ It can be negative for a single courier. A* minimises time, so a new route may b
     package.json               packages and commands
     vite.config.js             build settings
     README.md                  this document
-    docs/images/               pictures used in this document
+    Photo/               pictures used in this document
     public/graphs/             saved road graphs of the three cities
     scripts/fetch-graph.mjs    downloads the road graph of a city
     src/main.jsx               starts the application
