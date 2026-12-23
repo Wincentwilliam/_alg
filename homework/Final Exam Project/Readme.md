@@ -394,7 +394,7 @@ It can be negative for a single courier. A* minimises time, so a new route may b
     package.json               packages and commands
     vite.config.js             build settings
     README.md                  this document
-    Photo/               pictures used in this document
+    Photo/                     pictures used in this document
     public/graphs/             saved road graphs of the three cities
     scripts/fetch-graph.mjs    downloads the road graph of a city
     src/main.jsx               starts the application
