@@ -4,9 +4,9 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { loadRoadGraph, serializeGraph } from '../src/roadGraph.js'
 
 const PLACES = {
-  kinmen:  { lat: 24.4367, lon: 118.3186, radius: 1800 },
-  taipei:  { lat: 25.0330, lon: 121.5654, radius: 1200 },
-  jakarta: { lat: -6.2088, lon: 106.8456, radius: 1200 },
+  kinmen:  { lat: 24.4367, lon: 118.3186, radius: 3400 },
+  taipei:  { lat: 25.0330, lon: 121.5654, radius: 1900 },
+  jakarta: { lat: -6.2088, lon: 106.8456, radius: 1900 },
 }
 
 const name = process.argv[2]

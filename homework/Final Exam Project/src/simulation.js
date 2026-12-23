@@ -4,7 +4,7 @@ import { shortestPath } from './algorithms.js'
 /* ------------------------------------------------------------------ *
  *  Courier simulation with road incidents and live rerouting
  *  Every courier follows the A* route that planFleet() produced.
- *  Speed on each road segment = the speed limit stored in the graph,
+ *  Speed on each road segment = the assumed speed of that road type,
  *  reduced while the segment is inside an active incident.
  *  1x speed = TIME_SCALE simulated seconds per real second.
  * ------------------------------------------------------------------ */
@@ -101,6 +101,29 @@ export function courierPosition(c) {
     c.lon[c.seg] + f * (c.lon[c.seg + 1] - c.lon[c.seg]),
     c.lat[c.seg] + f * (c.lat[c.seg + 1] - c.lat[c.seg]),
   ]
+}
+
+// point on the route at a given distance from the start
+export function pointAt(c, d) {
+  const n = c.lat.length
+  if (n === 0) return [0, 0]
+  let i = 0
+  let hi = n - 1
+  while (i < hi) { const mid = (i + hi + 1) >> 1; if (c.cum[mid] <= d) i = mid; else hi = mid - 1 }
+  if (i >= n - 1) return [c.lon[n - 1], c.lat[n - 1]]
+  const f = (d - c.cum[i]) / (c.cum[i + 1] - c.cum[i] || 1)
+  return [c.lon[i] + f * (c.lon[i + 1] - c.lon[i]), c.lat[i] + f * (c.lat[i + 1] - c.lat[i])]
+}
+
+// a little further along the road; shows where the vehicle is heading
+export const pointAhead = (c) => pointAt(c, Math.min(c.total, c.dist + 25))
+
+// the first `d` meters of the planned route
+export function routeUpTo(c, d) {
+  const out = []
+  for (let i = 0; i < c.lat.length && c.cum[i] <= d; i++) out.push([c.lon[i], c.lat[i]])
+  out.push(pointAt(c, d))
+  return out
 }
 
 // the part of the route already driven (drawn brighter than the rest)
@@ -318,8 +341,19 @@ export function addIncident(g, sim, type) {
 /* ------------------------------------------------------------------ *
  *  Simulation
  * ------------------------------------------------------------------ */
+// The longest route gets the truck, the shortest routes get motorbikes, the rest get cars.
+// The vehicle does not change the speed: routing depends on the road only.
+function assignVehicles(couriers) {
+  const byLength = [...couriers].sort((a, b) => a.total - b.total)
+  const bikes = Math.floor(couriers.length * 0.4)
+  byLength.forEach((c, i) => {
+    c.vehicle = i === byLength.length - 1 ? 'truck' : i < bikes ? 'motorbike' : 'car'
+  })
+}
+
 export function createSimulation(g, plan, colors, hub) {
   const couriers = plan.map((p) => createCourier(g, p, colors[p.id % colors.length]))
+  assignVehicles(couriers)
   const drops = plan.flatMap((p) =>
     p.stops.slice(1).map((node, k) => ({ node, courier: p.id, k, done: false })))
   const sim = {
@@ -391,6 +425,7 @@ export function snapshot(sim) {
     couriers: sim.couriers.map((c) => ({
       id: c.id,
       color: c.color,
+      vehicle: c.vehicle,
       status: c.status !== 'done' && c.rerouteUntil > sim.time ? 'rerouting' : c.status,
       assigned: c.assigned,
       delivered: c.delivered,
@@ -423,7 +458,7 @@ export function serializeSimulation(sim) {
       bornAt: i.bornAt, expiresAt: i.expiresAt, courier: i.courier,
     })),
     couriers: sim.couriers.map((c) => ({
-      id: c.id, color: c.color, assigned: c.assigned, delivered: c.delivered,
+      id: c.id, color: c.color, vehicle: c.vehicle, assigned: c.assigned, delivered: c.delivered,
       nodes: Array.from(c.nodes), stopsAt: Array.from(c.stopsAt), stopNodes: c.stopNodes, hub: c.hub,
       seg: c.seg, dist: c.dist, travelled: c.travelled, nextStop: c.nextStop, dwell: c.dwell,
       status: c.status, speedKmh: c.speedKmh, rerouteUntil: c.rerouteUntil, reroutes: c.reroutes,
@@ -437,7 +472,7 @@ export function restoreSimulation(g, data) {
   for (const c of data.couriers) if (c.nodes.some((v) => v < 0 || v >= g.n)) return null
   const couriers = data.couriers.map((s) => {
     const route = buildRoute(g, s.nodes)
-    return { ...s, ...route, total: s.nodes.length ? route.cum[s.nodes.length - 1] : 0 }
+    return { ...s, vehicle: s.vehicle ?? 'car', ...route, total: s.nodes.length ? route.cum[s.nodes.length - 1] : 0 }
   })
   const sim = {
     g, n: g.n, couriers,

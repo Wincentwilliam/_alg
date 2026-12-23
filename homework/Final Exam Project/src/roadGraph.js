@@ -5,7 +5,7 @@ const ENDPOINTS = [
 const TIMEOUT_MS = 30000
 const ROUNDS = 2
 
-// free-flow speed in km/h by road type (also tells us which roads are drivable)
+// assumed speed in km/h by road type, not the signposted limit (also tells us which roads are drivable)
 const SPEED = {
   motorway: 70, motorway_link: 50, trunk: 60, trunk_link: 45,
   primary: 50, primary_link: 40, secondary: 45, secondary_link: 35,
@@ -58,7 +58,10 @@ async function queryOverpass(url, q, signal) {
       throw new Error(`Error page: ${plain}`)
     }
     const json = JSON.parse(text)
-    if (!json.elements?.length) throw new Error(json.remark || 'Empty result')
+    if (!json.elements?.length) {
+      if (json.remark) throw new Error(json.remark) // an overloaded server: try the next one
+      return [] // a real answer: there are no roads here
+    }
     return json.elements
   } finally {
     clearTimeout(timer)
@@ -146,9 +149,22 @@ function reach(start, n, neighbors) {
 // keep only nodes that can reach the center AND be reached from it
 // (= the strongly connected component around the center, respects one-way streets)
 function keepStrongComponent(raw, lat, lon) {
-  const s = nearestNode(raw, lat, lon)
-  const f = reach(s, raw.n, (u) => raw.adj[u].map((e) => e.to))
-  const r = reach(s, raw.n, (u) => raw.radj[u])
+  // The road nearest to the center can be an isolated stub (a gated lane, a car park).
+  // Start there, but move on to the next nearest road until the component is a real network.
+  const k = Math.cos((lat * Math.PI) / 180)
+  const d2 = (i) => (raw.lat[i] - lat) ** 2 + ((raw.lon[i] - lon) * k) ** 2
+  const order = Array.from({ length: raw.n }, (_, i) => i).sort((a, b) => d2(a) - d2(b))
+  const tried = new Uint8Array(raw.n)
+  let f = null, r = null, bestSize = 0, tries = 0
+  for (const s of order) {
+    if (tried[s]) continue
+    const fs = reach(s, raw.n, (u) => raw.adj[u].map((e) => e.to))
+    const rs = reach(s, raw.n, (u) => raw.radj[u])
+    let size = 0
+    for (let i = 0; i < raw.n; i++) if (fs[i] && rs[i]) { tried[i] = 1; size++ }
+    if (size > bestSize) { bestSize = size; f = fs; r = rs }
+    if (bestSize >= raw.n * 0.3 || ++tries >= 200) break
+  }
   const remap = new Int32Array(raw.n).fill(-1)
   let m = 0
   for (let i = 0; i < raw.n; i++) if (f[i] && r[i]) remap[i] = m++

@@ -10,21 +10,26 @@ import { loadRoadGraph, graphToGeoJSON, downloadGraphFile, nearestNode, serializ
 import { planFleet, pickPackages } from './algorithms'
 import {
   createSimulation, stepSimulation, addIncident, snapshot, courierPosition, trailCoords,
+  pointAhead, routeUpTo,
   serializeSimulation, restoreSimulation, TIME_SCALE, INCIDENT_TYPES,
 } from './simulation'
 import {
   readHistory, readState, saveSession, deleteSession, clearHistory, graphKey, cacheGraph, getCachedGraph,
 } from './store'
+import { vehicleSvg, createVehicleMarkers, updateVehicleMarkers, removeVehicleMarkers } from './vehicles'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 
 const PRESETS = [
-  { id: 'kinmen',  center: [118.3186, 24.4367], zoom: 14.6, radius: 1800 },
-  { id: 'taipei',  center: [121.5654, 25.0330], zoom: 14.4, radius: 1200 },
-  { id: 'jakarta', center: [106.8456, -6.2088], zoom: 14.4, radius: 1200 },
+  { id: 'kinmen',  center: [118.3186, 24.4367], zoom: 14, radius: 3400 },
+  { id: 'taipei',  center: [121.5654, 25.0330], zoom: 14, radius: 1900 },
+  { id: 'jakarta', center: [106.8456, -6.2088], zoom: 14, radius: 1900 },
 ]
 
 const PITCH = 58
-const DEFAULT_RADIUS = 1500
+const DEFAULT_RADIUS = 1900
+const INTRO_MS = 1800 // the planned routes are drawn from the hub outwards before the fleet leaves
+const RING_MS = 900 // ring around a package that was just delivered
+const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 const PACKAGE_COUNT = 14
 const COURIER_COUNT = 5
 const SPEEDS = [1, 2, 5]
@@ -43,10 +48,10 @@ const INCIDENT_LABELS = Object.fromEntries(INCIDENT_ORDER.map((type) => [
 const GRAPH_LAYERS = ['graph-casing', 'graph-lines', 'graph-nodes']
 const PLAN_LAYERS = [
   'plan-casing', 'plan-lines', 'trail-lines', 'reroute-flash', 'plan-stops', 'plan-hub',
-  'courier-glow', 'courier-dots', 'incident-line', 'incident-prism', 'incident-pulse', 'incident-label',
+  'delivery-ring', 'courier-glow', 'incident-line', 'incident-prism', 'incident-pulse', 'incident-label',
 ]
 const PLAN_SOURCES = [
-  'plan-lines-src', 'trail-src', 'reroute-src', 'plan-stops-src', 'courier-src',
+  'plan-lines-src', 'trail-src', 'reroute-src', 'plan-stops-src', 'delivery-src', 'courier-src',
   'incident-src', 'incident-area-src', 'incident-line-src',
 ]
 
@@ -93,7 +98,14 @@ const routeFeatures = (sim) => fc(sim.couriers.map((c) => ({
   geometry: { type: 'LineString', coordinates: Array.from(c.lat, (la, i) => [c.lon[i], la]) },
 })))
 
-const courierFeatures = (sim) => fc(sim.couriers.map((c) => ({
+const partialRoutes = (sim, drawn) => fc(sim.couriers.map((c) => ({
+  type: 'Feature',
+  properties: { color: c.color },
+  geometry: { type: 'LineString', coordinates: routeUpTo(c, c.total * drawn) },
+})))
+
+// only vehicles on the road light it up, not the parked ones
+const courierFeatures = (sim) => fc(sim.couriers.filter((c) => c.status !== 'done' && c.dist > 0).map((c) => ({
   type: 'Feature',
   properties: { color: c.color },
   geometry: { type: 'Point', coordinates: courierPosition(c) },
@@ -105,8 +117,13 @@ const trailFeatures = (sim) => fc(sim.couriers.map((c) => ({
   geometry: { type: 'LineString', coordinates: trailCoords(c) },
 })))
 
-const stopFeatures = (sim, gr) => fc([
-  ...sim.drops.map((d) => ({
+// `drawn` = share of the routes drawn so far; a package appears when its route reaches it
+const stopFeatures = (sim, gr, drawn = 1) => fc([
+  ...sim.drops.filter((d) => {
+    if (drawn >= 1) return true
+    const c = sim.couriers.find((x) => x.id === d.courier)
+    return c.stopsAt[d.k] <= c.total * drawn
+  }).map((d) => ({
     type: 'Feature',
     properties: { color: COLORS[d.courier % COLORS.length], hub: false, done: d.done },
     geometry: { type: 'Point', coordinates: [gr.lon[d.node], gr.lat[d.node]] },
@@ -158,6 +175,9 @@ export default function App() {
   const autoRef = useRef(true)
   const langRef = useRef('en')
   const flashRef = useRef(0)
+  const introRef = useRef(0)
+  const ringsRef = useRef([])
+  const vehRef = useRef(null)
   const evId = useRef(1)
   const tokenRef = useRef(0)
   const sessionRef = useRef(null)
@@ -238,6 +258,10 @@ export default function App() {
     simRef.current = null
     runningRef.current = false
     flashRef.current = 0
+    introRef.current = 0
+    ringsRef.current = []
+    removeVehicleMarkers(vehRef.current)
+    vehRef.current = null
     setRunning(false)
     setUi(null)
     setResult(null)
@@ -262,12 +286,17 @@ export default function App() {
     PLAN_LAYERS.forEach((id) => m.getLayer(id) && m.removeLayer(id))
     PLAN_SOURCES.forEach((id) => m.getSource(id) && m.removeSource(id))
 
+    removeVehicleMarkers(vehRef.current)
+    vehRef.current = createVehicleMarkers(maplibregl, m, sim)
+    ringsRef.current = []
+
     const empty = fc([])
     const inc = incidentData(sim)
     m.addSource('plan-lines-src', { type: 'geojson', data: routeFeatures(sim) })
     m.addSource('trail-src', { type: 'geojson', data: trailFeatures(sim) })
     m.addSource('reroute-src', { type: 'geojson', data: empty })
     m.addSource('plan-stops-src', { type: 'geojson', data: stopFeatures(sim, gr) })
+    m.addSource('delivery-src', { type: 'geojson', data: empty })
     m.addSource('courier-src', { type: 'geojson', data: courierFeatures(sim) })
     m.addSource('incident-src', { type: 'geojson', data: inc.points })
     m.addSource('incident-area-src', { type: 'geojson', data: inc.areas })
@@ -279,7 +308,7 @@ export default function App() {
       paint: {
         'line-color': '#050b12',
         'line-opacity': 0.9,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3, 15, 6, 18, 11],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4, 13, 6.5, 15, 10, 18, 18],
       },
     }, 'place-labels')
     // the whole planned route, dimmed
@@ -287,8 +316,8 @@ export default function App() {
       id: 'plan-lines', type: 'line', source: 'plan-lines-src', layout: round,
       paint: {
         'line-color': ['get', 'color'],
-        'line-opacity': 0.38,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 15, 2.2, 18, 4.5],
+        'line-opacity': 0.45,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2, 13, 3.6, 15, 6, 18, 11],
       },
     }, 'place-labels')
     // the part already driven, bright
@@ -296,7 +325,7 @@ export default function App() {
       id: 'trail-lines', type: 'line', source: 'trail-src', layout: round,
       paint: {
         'line-color': ['get', 'color'],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2, 15, 3.6, 18, 7],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.6, 13, 4.6, 15, 7.4, 18, 13],
       },
     }, 'place-labels')
     // glow along a route that was just replanned; fades out in a few seconds
@@ -306,14 +335,14 @@ export default function App() {
         'line-color': ['get', 'color'],
         'line-opacity': 0,
         'line-blur': 3,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5, 15, 10, 18, 18],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 7, 13, 11, 15, 17, 18, 28],
       },
     }, 'place-labels')
     m.addLayer({
       id: 'plan-stops', type: 'circle', source: 'plan-stops-src',
       filter: ['==', ['get', 'hub'], false],
       paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 3, 16, 6, 19, 9],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 5, 14, 6.5, 16, 8, 19, 11],
         'circle-color': ['get', 'color'],
         'circle-opacity': ['case', ['get', 'done'], 0.3, 1],
         'circle-stroke-color': '#050b12',
@@ -325,28 +354,32 @@ export default function App() {
       id: 'plan-hub', type: 'circle', source: 'plan-stops-src',
       filter: ['==', ['get', 'hub'], true],
       paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 6, 16, 10, 19, 14],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 8, 14, 10, 16, 12, 19, 16],
         'circle-color': '#ffffff',
         'circle-stroke-color': '#4fd8ee',
         'circle-stroke-width': 3,
       },
     }, 'place-labels')
+    // ring that opens around a package when it is handed over
+    m.addLayer({
+      id: 'delivery-ring', type: 'circle', source: 'delivery-src',
+      paint: {
+        'circle-radius': ['get', 'r'],
+        'circle-color': 'rgba(0,0,0,0)',
+        'circle-stroke-color': ['get', 'color'],
+        'circle-stroke-width': 2.5,
+        'circle-stroke-opacity': ['get', 'o'],
+      },
+    }, 'place-labels')
+    // light on the road under each vehicle; the vehicles themselves are markers (vehicles.js)
     m.addLayer({
       id: 'courier-glow', type: 'circle', source: 'courier-src',
       paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 9, 16, 16, 19, 24],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 22, 16, 32, 19, 44],
         'circle-color': ['get', 'color'],
-        'circle-opacity': 0.28,
-        'circle-blur': 0.7,
-      },
-    }, 'place-labels')
-    m.addLayer({
-      id: 'courier-dots', type: 'circle', source: 'courier-src',
-      paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 4, 16, 6.5, 19, 9],
-        'circle-color': ['get', 'color'],
-        'circle-stroke-color': '#ffffff',
-        'circle-stroke-width': 2,
+        'circle-opacity': 0.3,
+        'circle-blur': 0.8,
+        'circle-pitch-alignment': 'map',
       },
     }, 'place-labels')
 
@@ -448,7 +481,11 @@ export default function App() {
     const reroutes = []
     const feed = []
     for (const ev of list) {
-      if (ev.type === 'delivered') stops = true
+      if (ev.type === 'delivered') {
+        stops = true
+        const d = sim.drops.find((x) => x.courier === ev.courier && x.k === ev.index)
+        ringsRef.current.push({ at: [gr.lon[d.node], gr.lat[d.node]], color: COLORS[ev.courier % COLORS.length], t0: performance.now() })
+      }
       else {
         feed.push({ ...ev, id: evId.current++ })
         if (ev.type === 'reroute') reroutes.push(ev)
@@ -488,10 +525,12 @@ export default function App() {
       s = Math.min(s, gr.lat[v]); n = Math.max(n, gr.lat[v])
     }
     if (!(w < e)) return
-    m.fitBounds([[w, s], [e, n]], {
-      padding: { top: 100, bottom: 90, left: 60, right: 390 },
-      pitch: PITCH, maxZoom: 16, duration: 1400,
+    const cam = m.cameraForBounds([[w, s], [e, n]], {
+      padding: { top: 110, bottom: 100, left: 70, right: 400 }, bearing: m.getBearing(), pitch: PITCH, maxZoom: 16,
     })
+    if (!cam) return
+    // the fit is loose on a tilted map, so move a little closer
+    m.easeTo({ ...cam, zoom: Math.min(16, cam.zoom + 0.45), pitch: PITCH, duration: 1400 })
   }
 
   // new random packages, new plan, couriers start driving
@@ -501,9 +540,15 @@ export default function App() {
     if (!gr || !m) return
     const c = cityRef.current.center
     const hub = nearestNode(gr, c[1], c[0])
-    const pkgs = pickPackages(gr, hub, PACKAGE_COUNT)
+    const pkgs = pickPackages(gr, hub, PACKAGE_COUNT, {
+      minFromHub: cityRef.current.radius * 0.22, maxFromHub: cityRef.current.radius * 0.85, minBetween: 300,
+    })
+    if (pkgs.length === 0) { // the road network is too small to place a single package
+      clearPlan()
+      setG({ status: 'noroads' })
+      return
+    }
     const res = planFleet(gr, hub, pkgs, COURIER_COUNT)
-    console.log('PLAN', res.stats)
     const sim = createSimulation(gr, res.plan, COLORS, hub)
     sim.auto = autoRef.current
     simRef.current = sim
@@ -514,6 +559,11 @@ export default function App() {
     eventsRef.current = []
     setEvents([])
     setToasts([])
+    if (!reducedMotion()) {
+      introRef.current = performance.now()
+      m.getSource('plan-lines-src').setData(partialRoutes(sim, 0))
+      m.getSource('plan-stops-src').setData(stopFeatures(sim, gr, 0))
+    }
 
     // every dispatch is a new session in the history
     const city = cityRef.current
@@ -557,7 +607,7 @@ export default function App() {
     if (!name) {
       const t0 = performance.now()
       const cached = await getCachedGraph(key)
-      if (cached) return { graph: cached, ms: Math.round(performance.now() - t0), source: 'cache' }
+      if (cached && cached.n >= 50) return { graph: cached, ms: Math.round(performance.now() - t0), source: 'cache' }
     }
     const res = await loadRoadGraph(center[1], center[0], { radius, name })
     if (!name && res.source === 'network') cacheGraph(key, serializeGraph(res.graph))
@@ -577,7 +627,7 @@ export default function App() {
       dispatch()
     } catch (e) {
       console.error('GRAPH ERROR:', e)
-      if (token === tokenRef.current) setG({ status: 'error' })
+      if (token === tokenRef.current) setG({ status: /no roads/i.test(String(e.message)) ? 'noroads' : 'error' })
     }
   }
 
@@ -672,14 +722,24 @@ export default function App() {
 
   const doSearch = async (e) => {
     e.preventDefault()
+    e.target.querySelector?.('input')?.blur() // so the keyboard shortcuts work again right away
     if (!query.trim()) return
     try {
       const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`)
       const [hit] = await r.json()
       if (!hit) return setMsg(t('notFound'))
+      // a country or a region has no usable road network: ask for a city instead of flying into the wilderness
+      const [south, north, west, east] = (hit.boundingbox || []).map(Number)
+      // a city can own far-away islands (Kaohsiung), so its bounding box says nothing about its size
+      const isCity = ['city', 'town', 'municipality', 'village', 'suburb'].includes(hit.addresstype)
+      if (!isCity && Math.max(north - south, east - west) > 1.5) {
+        flashMsg(t('searchTooBig'))
+        return undefined
+      }
       setActive(null); setMsg('')
       goTo([+hit.lon, +hit.lat], 14.4, null, DEFAULT_RADIUS, hit.name || hit.display_name?.split(',')[0] || null)
     } catch { setMsg(t('notFound')) }
+    return undefined
   }
 
   const locate = () => {
@@ -705,6 +765,36 @@ export default function App() {
   }
 
   const changeSpeed = (s) => { speedRef.current = s; setSpeed(s) }
+
+  // keyboard shortcuts: Space play/pause, 1 2 5 speed, N new dispatch, G road graph, H history
+  const keysRef = useRef({})
+  keysRef.current = {
+    play: togglePlay,
+    speed: changeSpeed,
+    dispatch: () => { if (g.status === 'ready') dispatch() },
+    graph: toggleGraph,
+    history: () => (historyOpen ? setHistoryOpen(false) : openHistory()),
+  }
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = e.target?.tagName
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+      const k = keysRef.current
+      const key = e.key.toLowerCase()
+      if (e.code === 'Space') {
+        // a focused button would also react to Space; let go of it first
+        if (tag === 'BUTTON') e.target.blur()
+        e.preventDefault()
+        k.play()
+      } else if (key === '1' || key === '2' || key === '5') k.speed(Number(key))
+      else if (key === 'n') k.dispatch()
+      else if (key === 'g') k.graph()
+      else if (key === 'h') k.history()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   /* ---------------- map setup ---------------- */
   useEffect(() => {
@@ -747,7 +837,16 @@ export default function App() {
       const gr = graphRef.current
       if (!sim || !m || !gr) return
 
-      if (runningRef.current) {
+      // opening: draw the planned routes from the hub outwards, then let the fleet leave
+      if (introRef.current) {
+        const x = Math.min(1, Math.max(0, (now - introRef.current) / INTRO_MS))
+        const drawn = x < 1 ? 1 - (1 - x) ** 2 : 1
+        m.getSource('plan-lines-src')?.setData(drawn < 1 ? partialRoutes(sim, drawn) : routeFeatures(sim))
+        m.getSource('plan-stops-src')?.setData(stopFeatures(sim, gr, drawn))
+        if (x >= 1) introRef.current = 0
+      }
+
+      if (runningRef.current && !introRef.current) {
         const evs = stepSimulation(sim, dtReal * TIME_SCALE * speedRef.current)
         m.getSource('courier-src')?.setData(courierFeatures(sim))
         if (evs.length) handleEvents(evs)
@@ -769,6 +868,8 @@ export default function App() {
         }
       }
 
+      updateVehicleMarkers(vehRef.current, sim, courierPosition, pointAhead)
+
       // effects keep playing while the simulation is paused
       if (now - lastFx > 33) {
         lastFx = now
@@ -778,6 +879,17 @@ export default function App() {
           m.setPaintProperty('incident-pulse', 'circle-radius',
             ['interpolate', ['linear'], ['zoom'], 12, k * 0.3, 16, k * 0.9, 19, k * 2.2])
           m.setPaintProperty('incident-pulse', 'circle-opacity', 0.55 * (1 - phase))
+        }
+        if (ringsRef.current.length) {
+          ringsRef.current = ringsRef.current.filter((r) => now - r.t0 < RING_MS)
+          m.getSource('delivery-src')?.setData(fc(ringsRef.current.map((r) => {
+            const x = Math.max(0, (now - r.t0) / RING_MS)
+            return {
+              type: 'Feature',
+              properties: { color: r.color, r: 10 + 26 * (1 - (1 - x) ** 3), o: 1 - x },
+              geometry: { type: 'Point', coordinates: r.at },
+            }
+          })))
         }
         if (flashRef.current && m.getLayer('reroute-flash')) {
           const age = Math.max(0, now - flashRef.current)
@@ -891,10 +1003,10 @@ export default function App() {
       </div>
 
       {/* top bar */}
-      <header className={`${panel} absolute left-3 right-3 top-3 z-10 flex items-center gap-3 px-3 py-2 text-[13px]`}>
-        <div className="flex items-center gap-2 pr-3 border-r border-line">
-          <span className="h-2 w-2 rounded-full bg-accent" />
-          <span className="font-semibold tracking-wide">{t('title')}</span>
+      <header className={`${panel} absolute left-3 right-3 top-3 z-10 flex items-center gap-2 whitespace-nowrap px-3 py-2 text-[13px] xl:gap-3`}>
+        <div className="flex items-center gap-2 border-r border-line pr-3">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-accent" />
+          <span className="hidden font-semibold tracking-wide xl:inline">{t('title')}</span>
         </div>
 
         <nav className="flex items-center gap-1">
@@ -908,37 +1020,38 @@ export default function App() {
           ))}
         </nav>
 
-        <form onSubmit={doSearch} className="relative ml-1 w-64">
+        <form onSubmit={doSearch} className="relative ml-1 w-40 min-w-0 shrink xl:w-48 2xl:w-64">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('search')}
             className="w-full rounded border border-line bg-black/30 py-1.5 pl-8 pr-2 text-[13px] outline-none placeholder:text-slate-500 focus:border-accent/60" />
         </form>
 
-        <button onClick={locate} title={t('myLocation')}
+        <button onClick={locate} title={t('myLocation')} aria-label={t('myLocation')}
           className="flex items-center gap-1.5 rounded border border-line px-2.5 py-1.5 text-slate-300 hover:border-accent/60 hover:text-accent">
-          <Crosshair size={14} /> <span>{t('myLocation')}</span>
+          <Crosshair size={14} /> <span className="hidden 2xl:inline">{t('myLocation')}</span>
         </button>
 
-        <button onClick={toggleGraph} disabled={g.status === 'loading'}
+        <button onClick={toggleGraph} disabled={g.status === 'loading'} title={`${t('graph')} (G)`} aria-label={t('graph')}
           className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 transition-colors disabled:opacity-50 ${
             graphOn ? 'border-amber-400/60 bg-amber-400/10 text-amber-300'
                     : 'border-line text-slate-300 hover:border-accent/60 hover:text-accent'}`}>
-          <Route size={14} /> <span>{t('graph')}</span>
+          <Route size={14} /> <span className="hidden 2xl:inline">{t('graph')}</span>
         </button>
 
-        <button onClick={dispatch} disabled={g.status !== 'ready'} title={t('planHint')}
+        <button onClick={dispatch} disabled={g.status !== 'ready'} title={`${t('planHint')} (N)`} aria-label={t('plan')}
           className="flex items-center gap-1.5 rounded border border-accent/50 bg-accent/10 px-2.5 py-1.5 text-accent transition-colors hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-35">
-          <Truck size={14} /> <span>{t('plan')}</span>
+          <Truck size={14} /> <span className="hidden 2xl:inline">{t('plan')}</span>
         </button>
 
         <button onClick={() => (historyOpen ? setHistoryOpen(false) : openHistory())} aria-pressed={historyOpen}
+          title={`${t('history')} (H)`} aria-label={t('history')}
           className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 transition-colors ${
             historyOpen ? 'border-accent/60 bg-accent/10 text-accent'
                         : 'border-line text-slate-300 hover:border-accent/60 hover:text-accent'}`}>
-          <History size={14} /> <span>{t('history')}</span>
+          <History size={14} /> <span className="hidden 2xl:inline">{t('history')}</span>
         </button>
 
-        {msg && <span className="text-amber-300/90">{msg}</span>}
+        {msg && <span className="min-w-0 truncate text-amber-300/90">{msg}</span>}
 
         <div className="ml-auto flex items-center gap-2">
           <Languages size={14} className="text-slate-500" />
@@ -1035,7 +1148,7 @@ export default function App() {
           {toasts.map((ev) => {
             const d = describe(ev)
             return (
-              <div key={ev.id} className={`${panel} border-l-[3px] px-3 py-2 text-[12px]`} style={{ borderLeftColor: d.color }}>
+              <div key={ev.id} className={`${panel} note-in border-l-[3px] px-3 py-2 text-[12px]`} style={{ borderLeftColor: d.color }}>
                 <div className="text-[13px] text-slate-100">{d.title}</div>
                 {d.detail && <div className="mt-0.5 text-slate-400">{d.detail}</div>}
               </div>
@@ -1097,8 +1210,10 @@ export default function App() {
                 {ui.couriers.map((c) => (
                   <li key={c.id} className="px-3 py-2">
                     <div className="flex items-center gap-2">
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ background: c.color }} />
+                      <span className="h-[17px] w-6 shrink-0" style={{ color: c.color }}
+                        dangerouslySetInnerHTML={{ __html: vehicleSvg(c.vehicle) }} />
                       <span className="text-slate-200">{t('courier')} {c.id + 1}</span>
+                      <span className="text-[11px] text-slate-500">{t(c.vehicle)}</span>
                       <span className={`ml-auto text-[11px] ${statusColor[c.status]}`}>{statusText[c.status]}</span>
                     </div>
                     <div className="num mt-1.5 grid grid-cols-3 gap-2 text-[11px] text-slate-400">
@@ -1188,14 +1303,14 @@ export default function App() {
       {ui && (
         <div className={`${panel} absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 px-2 py-1.5 text-[13px]`}>
           <button onClick={togglePlay} disabled={ui.finished}
-            aria-label={running ? t('pause') : t('play')} title={running ? t('pause') : t('play')}
+            aria-label={running ? t('pause') : t('play')} title={`${running ? t('pause') : t('play')} (Space)`}
             className="flex h-8 w-8 items-center justify-center rounded text-accent transition-colors hover:bg-accent/10 disabled:opacity-35">
             {running ? <Pause size={16} /> : <Play size={16} />}
           </button>
           <div className="mx-1 h-5 w-px bg-line" />
           <div role="group" aria-label={t('speedLabel')} className="flex gap-1">
             {SPEEDS.map((s) => (
-              <button key={s} onClick={() => changeSpeed(s)} aria-pressed={speed === s}
+              <button key={s} onClick={() => changeSpeed(s)} aria-pressed={speed === s} title={`${s}x (${s})`}
                 className={`num h-8 min-w-9 rounded border px-2 transition-colors ${
                   speed === s ? 'border-accent/60 bg-accent/10 text-accent'
                               : 'border-transparent text-slate-400 hover:text-slate-100'}`}>
@@ -1230,9 +1345,10 @@ export default function App() {
 
       {/* graph status */}
       {(
-        <div className={`${panel} absolute bottom-3 left-3 z-10 px-3 py-2 text-[12px]`}>
+        <div className={`${panel} absolute bottom-3 left-3 z-10 px-3 py-2 text-[12px] ${g.status === 'ready' ? 'hidden xl:block' : ''}`}>
           {g.status === 'loading' && <span className="text-slate-300">{t('graphLoading')}</span>}
           {g.status === 'error' && <span className="text-amber-300/90">{t('graphError')}</span>}
+          {g.status === 'noroads' && <span className="text-amber-300/90">{t('graphNoRoads')}</span>}
           {g.status === 'ready' && (
             <div className="num flex items-center gap-4 text-slate-300">
               <span>{t('graphNodes')} <b className="text-accent">{g.nodes.toLocaleString()}</b></span>
